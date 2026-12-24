@@ -4,10 +4,12 @@ import sklearn
 from scipy import sparse
 from bl import VerbMax, suggest, LV as LV_EXPECTED  # noqa: F401  (VerbMax diperlukan agar model bisa dimuat)
 
-st.set_page_config(page_title="BloomLens AI", page_icon="🔍", layout="centered")
+st.set_page_config(page_title="BloomLens AI", page_icon=":material/stairs:", layout="centered")
 
 NAMA = {"L2": "Memahami", "L3": "Menerapkan", "L4": "Menganalisis", "L5": "Mengevaluasi", "L6": "Mencipta"}
-WARNA = {"L2": "#3B82F6", "L3": "#10B981", "L4": "#F59E0B", "L5": "#EF4444", "L6": "#8B5CF6"}
+# Level Bloom berurutan, jadi warnanya satu keluarga: makin tinggi makin gelap.
+WARNA = {"L2": "#A9C6E8", "L3": "#7BA5D6", "L4": "#4F84C0", "L5": "#2F66A3", "L6": "#17406F"}
+TEKS_DI_ATAS = {"L2": "#17202B", "L3": "#17202B", "L4": "#FFFFFF", "L5": "#FFFFFF", "L6": "#FFFFFF"}
 MAX_CHARS = 600      # panjang maksimum satu kalimat
 MAX_ROWS = 200       # jumlah maksimum kalimat pada mode banyak kalimat
 MAX_FILE = 1_000_000  # 1 MB
@@ -43,70 +45,138 @@ def predict_many(texts):
     return P, pred, margin
 
 
+def check(text, margin):
+    """Kapan hasil tidak boleh dipercaya begitu saja. Mengembalikan (kata_kerja, daftar_alasan)."""
+    verbs = vm.explain(text)
+    reasons = []
+    if margin < THR:
+        reasons.append("dua level teratas berdekatan")
+    unknown = [w for w, l in verbs if not l]
+    if unknown:
+        reasons.append("kata kerja belum dikenal: " + ", ".join(unknown))
+    if not verbs:
+        reasons.append("kata kerja tidak terbaca")
+    return verbs, reasons
+
+
+def contributions(text, pred, k=6):
+    """Model ini linear: skor sebuah level = jumlah (bobot x nilai fitur). Ambil suku yang paling besar."""
+    x = feats([text]).toarray()[0]
+    c = clf.coef_[LV.index(pred)] * x
+    names = list(vec.get_feature_names_out())
+    n = len(names)
+    names = [f"frasa “{t}”" for t in names]
+    names += [f"kata kerja tertinggi di kalimat: {l} {NAMA[l]}" for l in LV] + ["tidak ada kata kerja yang dikenal"]
+    order = [i for i in np.argsort(-np.abs(c)) if abs(c[i]) > 0.05][:k]
+    return [(names[i], float(c[i]), i >= n) for i in order]
+
+
 def analyze(text, niat):
     """Analisis lengkap satu kalimat."""
     P, pred_l, margin_a = predict_many([text])
     p, pred, margin = P[0], pred_l[0], float(margin_a[0])
-    x = feats([text])
-    coef = clf.coef_[LV.index(pred)]
-    xv = x.toarray()[0]
-    spans = []
-    for tok in re.findall(r"\S+|\s+", text):
-        w = re.sub(r"[^\w\-]", "", tok.lower())
-        sc = coef[UNI[w]] * xv[UNI[w]] if w in UNI else 0.0
-        spans.append((tok, sc))
+    verbs, reasons = check(text, margin)
+    li = None if niat == NO_TARGET else niat.split(" ")[0]
     sg = []
-    if niat != "(tidak diisi)":
-        li = niat.split(" ")[0]
-        if li != pred:
-            def pf(t, li=li):
-                q = clf.predict_proba(feats([t]))[0]
-                return LV[int(np.argmax(q))], q[LV.index(li)]
-            sg = suggest(text, li, vm, pf, k=3)
-    return p, pred, margin, spans, vm.explain(text), sg
+    if li and li != pred:
+        def pf(t, li=li):
+            q = clf.predict_proba(feats([t]))[0]
+            return LV[int(np.argmax(q))], q[LV.index(li)]
+        sg = suggest(text, li, vm, pf, k=3)
+    return dict(text=text, p=p, pred=pred, margin=margin, verbs=verbs, reasons=reasons, target=li, sg=sg,
+                why=contributions(text, pred))
 
-
-# ---------------------------------------------------------------- tampilan kecil
+# ---------------------------------------------------------------- komponen tampilan
 esc = html.escape
-_MD = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$])")
-md_escape = lambda s: _MD.sub(r"\\\1", str(s))
+CSS = """<style>
+.block-container{max-width:820px;padding-top:3rem}
+.bl-head h1{font-size:2rem;margin:0;padding:0;letter-spacing:-.02em}
+.bl-head p{margin:.35rem 0 0;color:#4B5768}
+.bl-facts{display:flex;flex-wrap:wrap;gap:6px 22px;margin-top:.8rem;padding:.7rem 0;border-top:1px solid #DDE2EA;border-bottom:1px solid #DDE2EA;font-size:.88rem;color:#4B5768}
+.bl-facts b{color:#17202B}
+.bl-verdict{margin-top:.6rem;font-size:1.7rem;font-weight:700;letter-spacing:-.01em}
+.bl-status{border-left:4px solid;padding:.55rem .9rem;margin:.6rem 0 1rem;font-size:.95rem;border-radius:0 6px 6px 0}
+.bl-ok{border-color:#2E7D5B;background:#EEF7F2}
+.bl-check{border-color:#B7791F;background:#FDF6E7}
+.bl-ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:end;margin:.4rem 0 1rem}
+.bl-step{text-align:center;font-size:.8rem;color:#4B5768}
+.bl-well{height:110px;display:flex;align-items:flex-end;background:#F3F5F8;border-radius:6px;overflow:hidden;border:2px solid transparent}
+.bl-fill{width:100%}
+.bl-pred .bl-well{border-color:#17202B}
+.bl-pred{color:#17202B;font-weight:700}
+.bl-target .bl-well{border:2px dashed #B7791F}
+.bl-chip{display:inline-block;border:1px solid #C5CDD9;border-radius:6px;padding:2px 10px;margin:0 6px 6px 0;font-size:.9rem}
+.bl-unknown{border:1px dashed #B7791F;background:#FDF6E7}
+.bl-row{display:flex;gap:12px;align-items:center;margin:4px 0;font-size:.9rem}
+.bl-row .l{flex:0 0 46%}
+.bl-row .t{flex:1;background:#F3F5F8;border-radius:4px;height:10px;overflow:hidden}
+.bl-row .t div{height:100%}
+.bl-row .v{flex:0 0 96px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bl-sg{border:1px solid #DDE2EA;border-radius:8px;padding:.7rem .9rem;margin-bottom:.5rem}
+.bl-sg small{color:#4B5768}
+.bl-label{font-weight:600;margin:1.1rem 0 .4rem}
+</style>"""
 
 
-def badge(l):
-    return (f'<span style="background:{WARNA[l]};color:#fff;padding:3px 14px;border-radius:999px;'
-            f'font-weight:600">{l} · {NAMA[l]}</span>')
+def label(t):
+    st.html(f'<div class="bl-label">{esc(t)}</div>')
 
 
-def bars_html(rows, rw=64):
-    """rows: daftar (label, pecahan 0..1, warna, teks_kanan). Semua angka dari model, label dari kode."""
-    out = ['<div style="margin:6px 0 12px 0">']
-    for label, frac, color, right in rows:
-        w = max(0.0, min(1.0, float(frac))) * 100
-        out.append(
-            '<div style="display:flex;align-items:center;gap:10px;margin:5px 0">'
-            f'<div style="width:128px;font-size:0.9em">{esc(label)}</div>'
-            '<div style="flex:1;background:rgba(128,128,128,.22);border-radius:6px;height:16px;overflow:hidden">'
-            f'<div style="width:{w:.1f}%;background:{color};height:100%"></div></div>'
-            f'<div style="width:{int(rw)}px;text-align:right;font-size:0.9em;white-space:nowrap">{esc(right)}</div></div>')
-    out.append("</div>")
-    return "".join(out)
+def bars_html(rows):
+    """rows: daftar (label, pecahan 0..1, warna, teks_kanan)."""
+    return "".join(
+        f'<div class="bl-row"><div class="l">{esc(a)}</div><div class="t"><div style="width:{max(0.0, min(1.0, float(f))) * 100:.1f}%;background:{c}"></div></div>'
+        f'<div class="v">{esc(r)}</div></div>' for a, f, c, r in rows)
 
 
-def highlight_html(spans):
+def ladder_html(p, pred, target):
     out = []
-    for tok, sc in spans:
-        t = esc(tok)
-        if abs(sc) > 0.05:
-            a = min(abs(sc) / 2.0, 0.6)
-            col = f"rgba(46,160,67,{a:.2f})" if sc > 0 else f"rgba(220,60,60,{a:.2f})"
-            out.append(f'<span style="background:{col};border-radius:3px;padding:0 1px">{t}</span>')
-        else:
-            out.append(t)
-    return "".join(out)
+    for i, l in enumerate(LV):
+        cls = "bl-step" + (" bl-pred" if l == pred else "") + (" bl-target" if l == target and l != pred else "")
+        out.append(f'<div class="{cls}"><div>{p[i]:.0%}</div><div class="bl-well"><div class="bl-fill" style="height:{p[i] * 100:.1f}%;background:{WARNA[l]}"></div></div>'
+                   f'<div>{l}<br>{NAMA[l]}</div></div>')
+    return '<div class="bl-ladder">' + "".join(out) + "</div>"
 
 
 def verb_str(verbs):
     return "; ".join(f"{w} → {l if l else '?'}" for w, l in verbs)
+
+
+def render_one(R):
+    pred, li = R["pred"], R["target"]
+    st.html(f'<div class="bl-verdict">{pred} · {NAMA[pred]}</div>')
+    if R["reasons"]:
+        extra = f" Pada validasi, tebakan yang dua levelnya berdekatan hanya benar {pct(AF)}." if R["margin"] < THR else ""
+        st.html(f'<div class="bl-status bl-check"><b>Perlu dicek manual</b>: {esc("; ".join(R["reasons"]))}.{extra}</div>')
+    else:
+        st.html(f'<div class="bl-status bl-ok"><b>Model cukup yakin.</b> Pada validasi, tebakan dengan keyakinan seperti ini benar {pct(AC)}.</div>')
+    st.html(ladder_html(R["p"], pred, li))
+    if li:
+        if li == pred:
+            st.html(f'<div>Sejalan dengan level yang kamu maksud ({li} {NAMA[li]}).</div>')
+        else:
+            arah = "lebih rendah" if LV.index(pred) < LV.index(li) else "lebih tinggi"
+            st.html(f'<div>Kamu bermaksud <b>{li} {NAMA[li]}</b> (garis putus-putus), tetapi kalimat ini terbaca {arah}.</div>')
+    if R["verbs"]:
+        label("Kata kerja yang terbaca")
+        st.html("".join(
+            f'<span class="bl-chip">{esc(w)} → {l} {NAMA[l]}</span>' if l else
+            f'<span class="bl-chip bl-unknown">{esc(w)} → belum dikenal</span>' for w, l in R["verbs"]))
+    if R["sg"]:
+        label("Usulan penulisan ulang")
+        for d in R["sg"]:
+            hit = "model membacanya sebagai" if d["hit"] else "model belum membacanya sebagai"
+            st.html(f'<div class="bl-sg"><div>{esc(d["text"])}</div><small>{esc(d["old"])} → {esc(d["new"])} · {hit} {li} (skor {d["prob"]:.0%}) · '
+                    f'di data latih: {d["support"]} kalimat, {d["purity"]:.0%} berlevel {li}</small></div>')
+        st.caption("Hanya kata kerja yang diganti, dan skornya berasal dari model yang sama. Pastikan objek kalimatnya masih masuk akal.")
+    elif li and li != pred:
+        st.caption("Belum ada usulan kata kerja yang cukup kuat di data latih untuk level itu.")
+    if R["why"]:
+        label(f"Mengapa {pred}? Sinyal terbesar pada skor level ini")
+        top = max(abs(v) for _, v, _ in R["why"])
+        st.html(bars_html([(n, abs(v) / top, "#2E7D5B" if v > 0 else "#B4453A",
+                            ("mendorong " if v > 0 else "menahan ") + f"{abs(v):.1f}".replace(".", ",")) for n, v, _ in R["why"]]))
+        st.caption("Dihitung langsung dari bobot model linear (bobot × nilai fitur). Ini menjelaskan cara model menghitung, bukan bukti bahwa tebakannya benar.")
 
 
 # ---------------------------------------------------------------- baca masukan banyak kalimat
@@ -184,67 +254,57 @@ def csv_safe(v):
 
 def run_batch(texts):
     P, pred, margin = predict_many(texts)
-    ragu = margin < THR
-    verbs = [vm.explain(t) for t in texts]
+    checks = [check(t, float(m)) for t, m in zip(texts, margin)]
+    flag = np.array([bool(r) for _, r in checks])
     df = pd.DataFrame({
         "No": np.arange(1, len(texts) + 1),
         "Capaian pembelajaran": texts,
         "Level": [f"{l} {NAMA[l]}" for l in pred],
-        "Keyakinan": ["Ragu" if r else "Yakin" for r in ragu],
-        "Peluang (%)": [int(round(float(P[i, LV.index(pred[i])]) * 100)) for i in range(len(texts))],
-        "Kata kerja terbaca": [verb_str(v) for v in verbs],
+        "Status": ["Perlu dicek" if f else "Yakin" for f in flag],
+        "Alasan": ["; ".join(r) for _, r in checks],
+        "Kata kerja terbaca": [verb_str(v) for v, _ in checks],
     })
-    csv = df.copy()
-    csv["Capaian pembelajaran"] = csv["Capaian pembelajaran"].map(csv_safe)
+    out = df.copy()
+    for col in ("Capaian pembelajaran", "Alasan", "Kata kerja terbaca"):
+        out[col] = out[col].map(csv_safe)
     for j, l in enumerate(LV):
-        csv[f"Peluang {l} (%)"] = (P[:, j] * 100).round(1)
-    return df, csv, pred, ragu
+        out[f"Peluang {l} (%)"] = (P[:, j] * 100).round(1)
+    out["Catatan dosen"] = ""  # kolom kosong: diisi dosen setelah memeriksa hasil
+    return df, out, pred, flag
 
 
 def style_df(df):
     def lv(col):
-        return [f"background-color:{WARNA.get(str(v).split()[0], '#888')};color:#fff" for v in col]
+        return [f"background-color:{WARNA[str(v).split()[0]]};color:{TEKS_DI_ATAS[str(v).split()[0]]}" for v in col]
 
     def kk(col):
-        return ["background-color:rgba(245,158,11,.30)" if str(v).startswith("Ragu") else "" for v in col]
-    return df.style.apply(lv, subset=["Level"]).apply(kk, subset=["Keyakinan"])
-
-
-def show_table(df):
-    try:
-        cfg = {"Capaian pembelajaran": st.column_config.TextColumn("Capaian pembelajaran", width="medium")}
-        st.dataframe(style_df(df.drop(columns=["No"])), hide_index=True, column_config=cfg)
-    except Exception:
-        st.dataframe(df.drop(columns=["No"]), hide_index=True)
+        return ["background-color:#FDF0D0" if v == "Perlu dicek" else "" for v in col]
+    return df.style.apply(lv, subset=["Level"]).apply(kk, subset=["Status"])
 
 
 def render_batch(S):
-    df, pred, ragu = S["df"], S["pred"], S["ragu"]
+    df, pred, flag = S["df"], S["pred"], S["flag"]
     n = len(pred)
     cnt = {l: pred.count(l) for l in LV}
     lo = cnt["L2"] + cnt["L3"]
-    hi = n - lo
-    k = int(np.sum(ragu))
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Jumlah CPMK", n)
-    c2.metric("Di L2–L3", f"{lo / n:.0%}")
-    c3.metric("Di L4–L6", f"{hi / n:.0%}")
-    c4.metric("Ragu", k)
-    st.markdown("**Sebaran level**")
-    st.markdown(bars_html([(f"{l} {NAMA[l]}", cnt[l] / n, WARNA[l], f"{cnt[l]} ({cnt[l] / n:.0%})") for l in LV]),
-                unsafe_allow_html=True)
-    st.write(f"**{lo} dari {n} CPMK ({lo / n:.0%})** terbaca di level L2–L3 (memahami / menerapkan) dan "
-             f"**{hi} ({hi / n:.0%})** di L4–L6 (menganalisis, mengevaluasi, mencipta).")
-    if k:
-        st.warning(f"⚠️ {k} kalimat ditandai **ragu**. Pada validasi, tebakan seperti itu hanya benar {pct(AF)}, "
-                   "jadi cek manual (kolom Keyakinan berwarna oranye di tabel).")
-    if n >= 5 and lo / n >= 0.8:
-        st.info("Sebagian besar CPMK ada di level rendah. Kalau mata kuliah ini memang ingin melatih analisis, evaluasi, "
-                "atau kreasi, ada baiknya kata kerja CPMK-nya ditinjau. Ini perkiraan model, bukan penilaian mutu mata kuliah.")
-    st.markdown("**Hasil per kalimat**")
-    show_table(df)
-    st.download_button("⬇️ Unduh hasil (CSV)", data=S["csv"].to_csv(index=False).encode("utf-8-sig"),
-                       file_name="bloomlens_hasil.csv", mime="text/csv")
+    k = int(np.sum(flag))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Capaian dianalisis", n)
+    c2.metric("Terbaca di L4–L6", f"{n - lo} ({(n - lo) / n:.0%})")
+    c3.metric("Perlu dicek manual", k)
+    label("Sebaran level mata kuliah ini")
+    st.html(bars_html([(f"{l} {NAMA[l]}", cnt[l] / n, WARNA[l], f"{cnt[l]} ({cnt[l] / n:.0%})") for l in LV]))
+    lc = META.get("level_counts", {"L2": 319, "L3": 455, "L4": 35, "L5": 25, "L6": 76})
+    base = (lc["L2"] + lc["L3"]) / sum(lc.values())
+    st.caption(f"Pembanding: di data latih, {base:.0%} capaian berada di L2–L3. Sebaran ini adalah tebakan model, bukan penilaian mutu mata kuliah.")
+    label("Hasil per kalimat")
+    only = st.toggle(f"Tampilkan hanya yang perlu dicek ({k})", key="only_flag", disabled=k == 0)
+    view = df[flag] if only and k else df
+    st.dataframe(style_df(view.drop(columns=["No"])), hide_index=True,
+                 column_order=["Capaian pembelajaran", "Level", "Status", "Alasan", "Kata kerja terbaca"],
+                 column_config={"Capaian pembelajaran": st.column_config.TextColumn(width="medium"), "Alasan": st.column_config.TextColumn(width="large")})
+    st.download_button("Unduh semua hasil (CSV)", data=S["csv"].to_csv(index=False).encode("utf-8-sig"),
+                       file_name="bloomlens_hasil.csv", mime="text/csv", icon=":material/download:")
     notes = []
     if S["short"]:
         notes.append(f"{S['short']} baris terlalu pendek (kurang dari 3 kata) dan dilewati")
@@ -269,64 +329,39 @@ EX = ["Mahasiswa mampu menjelaskan konsep graf lanjut meliputi planaritas dan pe
       "Mahasiswa mampu merancang dan mengembangkan aplikasi mobile sederhana.",
       "Students are able to evaluate the performance of classification models using RMSE."]
 
-# ===== UI =====
-st.title("🔍 BloomLens AI")
-st.caption("Menebak level taksonomi Bloom (L2–L6) dari **capaian pembelajaran** mata kuliah (Indonesia / Inggris / campuran). "
-           "Alat bantu, bukan pengganti validasi pakar kurikulum.")
-with st.expander("Cara membaca hasil"):
-    st.markdown(
-        "- **Tebakan** = level Bloom dengan peluang tertinggi.\n"
-        "- **Yakin / Ragu** = apakah dua level teratas jauh selisihnya. *Ragu* artinya sebaiknya dicek manual.\n"
-        "- **Kata kerja terbaca** = kata kerja yang dipetakan model ke level. Bila ada beberapa, level tertinggi dipakai.\n"
-        "- **Sorotan** = hijau mendorong tebakan, merah menolak (perkiraan linear, bukan penjelasan penuh model).")
+EX_LABEL = ["Memahami (ID)", "Menganalisis (ID)", "Mencipta (ID)", "Mengevaluasi (EN)"]
 
-tab1, tab2, tab3 = st.tabs(["Satu kalimat", "Banyak kalimat (satu mata kuliah)", "Tentang model"])
+# ===== UI =====
+NO_TARGET = "Tidak diisi"
+st.html(CSS)
+st.html('<div class="bl-head"><h1>BloomLens</h1><p>Cek level taksonomi Bloom pada capaian pembelajaran mata kuliah, dalam bahasa Indonesia, Inggris, atau campuran.</p>'
+        '<div class="bl-facts"><span><b>910</b> capaian dari <b>19</b> institusi</span><span>macro-F1 <b>0,74</b></span>'
+        '<span>di institusi baru <b>0,71</b></span><span>level <b>L2–L6</b></span></div></div>')
+
+tab1, tab2, tab3 = st.tabs(["Periksa kalimat", "Audit mata kuliah", "Model dan batasan"])
 
 # ------------------------------------------------------------ tab 1
 with tab1:
     if "txt" not in st.session_state:
         st.session_state.txt = ""
-    ex = st.selectbox("Contoh kalimat (opsional)", ["(tulis sendiri)"] + EX)
-    if ex != "(tulis sendiri)" and st.session_state.get("last_ex") != ex:
-        st.session_state.txt = ex
-    st.session_state.last_ex = ex
-    text = st.text_area("Capaian pembelajaran", key="txt", height=110,
+    st.caption("Coba contoh (klik satu):")
+    cols_ex = st.columns(len(EX))
+    for i, (c, e) in enumerate(zip(cols_ex, EX)):
+        c.button(EX_LABEL[i], key=f"ex{i}", use_container_width=True,
+                 on_click=lambda e=e: st.session_state.update(txt=e, one_res=None))
+    text = st.text_area("Capaian pembelajaran", key="txt", height=100,
                         placeholder="Mahasiswa mampu menganalisis ...", max_chars=MAX_CHARS)
-    niat = st.selectbox("Level yang kamu maksud (opsional)", ["(tidak diisi)"] + [f"{l} ({NAMA[l]})" for l in LV])
-
-    if st.button("Analisis", type="primary", key="btn1"):
-        text = text.strip()
+    niat = st.selectbox("Level yang kamu maksud (opsional, untuk mendapat usulan penulisan ulang)",
+                        [NO_TARGET] + [f"{l} ({NAMA[l]})" for l in LV])
+    if st.button("Periksa", type="primary", key="btn1"):
+        text = " ".join(text.split())
         if len(text.split()) < 3:
-            st.warning("Tulis minimal satu kalimat capaian pembelajaran.")
+            st.session_state["one_res"] = None
+            st.warning("Tulis minimal satu kalimat capaian pembelajaran (3 kata atau lebih).")
         else:
-            p, pred, margin, spans, verbs, sg = analyze(text, niat)
-            st.markdown(f"### Tebakan: {badge(pred)}", unsafe_allow_html=True)
-            st.markdown(bars_html([(f"{LV[i]} {NAMA[LV[i]]}", p[i], WARNA[LV[i]], f"{p[i]:.0%}") for i in range(len(LV))]),
-                        unsafe_allow_html=True)
-            if verbs:
-                st.markdown("🔎 **Kata kerja terbaca:** " + ", ".join(
-                    f"*{md_escape(w)}* → {NAMA[l]} ({l})" if l else f"*{md_escape(w)}* → belum dikenal" for w, l in verbs))
-            if margin < THR:
-                st.warning(f"⚠️ **Model ragu** (selisih dua level teratas hanya {margin:.2f}). "
-                           f"Pada validasi, tebakan seperti ini hanya benar {pct(AF)}, jadi sebaiknya dicek manual.")
-            else:
-                st.success(f"✅ Model cukup yakin (selisih {margin:.2f}). Pada validasi, tebakan seperti ini benar {pct(AC)}.")
-            if niat != "(tidak diisi)":
-                li = niat.split(" ")[0]
-                if li == pred:
-                    st.info(f"🎯 Sejalan dengan levelmu: {li} ({NAMA[li]}).")
-                else:
-                    arah = "lebih rendah" if LV.index(pred) < LV.index(li) else "lebih tinggi"
-                    st.error(f"🎯 **Tidak sejalan**: kamu bermaksud {li} ({NAMA[li]}), tetapi kalimat ini terbaca {arah}: {pred} ({NAMA[pred]}).")
-                    if sg:
-                        st.markdown("✏️ **Saran penulisan ulang** (hanya mengganti kata kerja; cek apakah objek kalimatnya masih masuk akal untuk level itu):")
-                        for d in sg:
-                            hit = (f"model menebak {li}, peluang {d['prob']:.0%}" if d["hit"]
-                                   else f"model masih belum menebak {li}, peluang {d['prob']:.0%}")
-                            st.markdown(f"- **{md_escape(d['old'])} → {md_escape(d['new'])}**: “{md_escape(d['text'])}” ({hit}) · "
-                                        f"di data latih dipakai pada {d['support']} kalimat, {d['purity']:.0%} berlevel {li}")
-            st.markdown("**Kontribusi kata tunggal terhadap tebakan** (hijau mendorong tebakan, merah menolak; linear, bukan penjelasan penuh model):")
-            st.markdown(highlight_html(spans), unsafe_allow_html=True)
+            st.session_state["one_res"] = analyze(text, niat)
+    if st.session_state.get("one_res"):
+        render_one(st.session_state["one_res"])
 
 # ------------------------------------------------------------ tab 2
 with tab2:
@@ -367,8 +402,8 @@ with tab2:
             st.session_state.pop("batch_res", None)
         else:
             with st.spinner("Menganalisis..."):
-                df, csv, pred, ragu = run_batch(texts)
-            st.session_state["batch_res"] = dict(df=df, csv=csv, pred=pred, ragu=ragu, short=short, trunc=trunc, over=over)
+                df, out, pred, flag = run_batch(texts)
+            st.session_state["batch_res"] = dict(df=df, csv=out, pred=pred, flag=flag, short=short, trunc=trunc, over=over)
     if st.session_state.get("batch_res"):
         render_batch(st.session_state["batch_res"])
 
@@ -381,18 +416,17 @@ with tab3:
              "dari 19 institusi (korpus IndoBloom-AI, rincian sumber ada di laporan proyek). Levelnya L2–L6, tanpa L1, "
              "dan hanya untuk capaian pembelajaran, bukan soal ujian.")
     st.markdown("#### Seberapa akurat? (macro-F1, makin dekat 1 makin baik)")
-    st.dataframe(pd.DataFrame({
+    st.table(pd.DataFrame({
         "Cara menguji": ["Acak, 5-fold × 5 ulangan", "Institusi yang belum pernah dilihat (19 institusi)"],
         "Baseline TF-IDF + LR": ["0,659 ± 0,014", "0,580"],
         "Model ini": ["0,743 ± 0,010", "0,714"],
         "Hanya kata kerja utama": ["0,719 ± 0,002", "0,726"],
-    }), hide_index=True)
+    }).set_index("Cara menguji"))
     st.caption("Jujur soal batas: di institusi baru, model hanya-kata-kerja (0,726) sedikit lebih tinggi daripada model ini (0,714). "
                "Keunggulan fitur kata kerja tertinggi teruji pada validasi acak, belum terbukti kuat pada institusi baru.")
     st.markdown("#### F1 per level (validasi acak)")
     f1 = {"L2": 0.873, "L3": 0.860, "L4": 0.519, "L5": 0.745, "L6": 0.721}
-    st.markdown(bars_html([(f"{l} {NAMA[l]}", f1[l], WARNA[l], f"{f1[l]:.2f} · n={lc.get(l, '?')}") for l in LV], rw=104),
-                unsafe_allow_html=True)
+    st.html(bars_html([(f"{l} {NAMA[l]}", f1[l], WARNA[l], f"{f1[l]:.2f} · n={lc.get(l, '?')}") for l in LV]))
     st.write("**L4 (Menganalisis) paling lemah**: contohnya hanya 35 dan sering tertukar dengan L3. "
              "L5 contohnya paling sedikit (25), jadi angkanya juga rapuh.")
     st.markdown("#### Per bahasa (indikatif)")
@@ -403,9 +437,9 @@ with tab3:
         "F1 L4": ["0,65", "0,52", "0,11 (hanya 7 contoh)"],
     }), hide_index=True)
     st.caption("Kalimat berbahasa Inggris paling sulit, terutama L4. Contoh L4 Inggris hanya 7, jadi jangan membaca angka ini terlalu pasti.")
-    st.markdown("#### Tanda “ragu”")
-    st.write(f"Model menandai ragu bila selisih dua level teratas kurang dari **{THR:.2f}**. Pada validasi, tebakan yang yakin benar "
-             f"{pct(AC)}, sedangkan yang ragu hanya {pct(AF)}.")
+    st.markdown("#### Kapan hasil ditandai “perlu dicek”")
+    st.write(f"Bila selisih dua level teratas kurang dari **{THR:.2f}**, atau ada kata kerja yang belum dikenal / tidak terbaca. "
+             f"Angka validasi berikut hanya untuk aturan selisih: yang yakin benar {pct(AC)}, yang ragu {pct(AF)}.")
     st.markdown("#### Batasan")
     st.markdown(
         "- Label berasal dari anotasi dataset, bukan validasi pakar kurikulum.\n"
