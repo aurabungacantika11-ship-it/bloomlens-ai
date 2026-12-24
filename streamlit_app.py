@@ -12,7 +12,11 @@ WARNA = {"L2": "#A8CBF0", "L3": "#80ADE3", "L4": "#4F86CC", "L5": "#3A6FB5", "L6
 TEKS_DI_ATAS = {"L2": "#17202B", "L3": "#17202B", "L4": "#FFFFFF", "L5": "#FFFFFF", "L6": "#FFFFFF"}
 MAX_CHARS = 600      # panjang maksimum satu kalimat
 MAX_ROWS = 200       # jumlah maksimum kalimat pada mode banyak kalimat
-MAX_FILE = 1_000_000  # 1 MB
+MAX_FILE_MB = 1      # sama dengan .streamlit/config.toml
+MAX_FILE = MAX_FILE_MB * 1024 * 1024
+TABS = ["Periksa kalimat", "Audit mata kuliah", "Model dan batasan"]
+NO_TARGET = "Tidak diisi"
+NO_EXAMPLE = "Tulis sendiri"
 
 # ---------------------------------------------------------------- model
 @st.cache_resource
@@ -51,7 +55,7 @@ def check(text, p):
     reasons = []
     a, b = np.argsort(-p)[:2]
     if p[a] - p[b] < THR:
-        reasons.append(f"model bimbang antara {LV[a]} {NAMA[LV[a]]} dan {LV[b]} {NAMA[LV[b]]}")
+        reasons.append(f"model ragu antara {LV[a]} {NAMA[LV[a]]} dan {LV[b]} {NAMA[LV[b]]}")
     unknown = [w for w, l in verbs if not l]
     if unknown:
         reasons.append("model belum mengenal kata kerja " + ", ".join(f"“{w}”" for w in unknown))
@@ -90,35 +94,65 @@ def analyze(text, niat):
 # ---------------------------------------------------------------- komponen tampilan
 esc = html.escape
 CSS = """<style>
-.block-container{max-width:820px;padding-top:3rem}
-.bl-head h1{font-size:2rem;margin:0;padding:0;letter-spacing:-.02em}
-.bl-head p{margin:.35rem 0 0;opacity:.78}
-.bl-facts{display:flex;flex-wrap:wrap;gap:6px 22px;margin-top:.8rem;padding:.7rem 0;border-top:1px solid rgba(128,128,128,.35);border-bottom:1px solid rgba(128,128,128,.35);font-size:.88rem;opacity:.78}
-.bl-facts b{opacity:1}
-.bl-verdict{margin-top:.6rem;font-size:1.7rem;font-weight:700;letter-spacing:-.01em}
-.bl-status{border-left:4px solid;padding:.55rem .9rem;margin:.6rem 0 1rem;font-size:.95rem;border-radius:0 6px 6px 0}
-.bl-ok{border-color:#2E7D5B;background:rgba(46,160,110,.16)}
-.bl-check{border-color:#B7791F;background:rgba(214,150,40,.16)}
+.block-container{max-width:820px;padding-top:2.2rem}
+.bl-head{border-bottom:2px solid #1A1D21;padding-bottom:.7rem}
+.bl-head h1{font-size:1.9rem;margin:0;padding:0;letter-spacing:-.02em}
+.bl-head p{margin:.25rem 0 0;color:#3D444F}
+[data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p{color:#4B5360;opacity:1}
+[data-testid="stMetric"]{border-top:1px solid #1A1D21;padding-top:.4rem}
+[data-testid="stMetricValue"],.bl-ladder,.bl-row .v,.bl-num{font-variant-numeric:tabular-nums}
+.bl-verdict{margin-top:.2rem;font-size:1.6rem;font-weight:700;letter-spacing:-.01em;border-top:1px solid #C9CDD3;padding-top:.5rem}
+.bl-status{border-left:3px solid;padding:.45rem .8rem;margin:.3rem 0 .2rem;font-size:.95rem}
+.bl-ok{border-color:#2E7D5B;background:#EAF5EF}
+.bl-check{border-color:#9A6212;background:#FBF1DF}
 .bl-unsure .bl-fill{opacity:.45}
-.bl-unsure .bl-step div:first-child{opacity:.6;font-weight:400}
-.bl-ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:end;margin:.4rem 0 1rem}
-.bl-step{text-align:center;font-size:.8rem;opacity:.78}
-.bl-well{height:110px;display:flex;align-items:flex-end;background:rgba(128,128,128,.14);border-radius:6px;overflow:hidden;border:2px solid transparent}
+.bl-unsure .bl-step div:first-child{font-weight:400}
+.bl-ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:end;margin:.3rem 0}
+.bl-step{text-align:center;font-size:.8rem;line-height:1.3;color:#4B5360}
+.bl-well{height:52px;display:flex;align-items:flex-end;background:#EEF0F2;border:2px solid transparent}
 .bl-fill{width:100%}
-.bl-pred .bl-well{border-color:currentColor}
-.bl-pred{opacity:1;font-weight:700}
-.bl-target .bl-well{border:2px dashed #B7791F}
-.bl-chip{display:inline-block;border:1px solid rgba(128,128,128,.55);border-radius:6px;padding:2px 10px;margin:0 6px 6px 0;font-size:.9rem}
-.bl-unknown{border:1px dashed #B7791F;background:rgba(214,150,40,.16)}
+.bl-pred{color:#1A1D21;font-weight:700}
+.bl-pred .bl-well{border-color:#1A1D21}
+.bl-target .bl-well{border:2px dashed #9A6212}
+.bl-chip{display:inline-block;border:1px solid #9AA1AC;padding:1px 9px;margin:0 6px 4px 0;font-size:.9rem}
+.bl-unknown{border:1px dashed #9A6212;background:#FBF1DF}
 .bl-row{display:flex;gap:12px;align-items:center;margin:4px 0;font-size:.9rem}
 .bl-row .l{flex:0 0 46%}
-.bl-row .t{flex:1;background:rgba(128,128,128,.14);border-radius:4px;height:10px;overflow:hidden}
+.bl-row .t{flex:1;background:#EEF0F2;height:8px;overflow:hidden}
 .bl-row .t div{height:100%}
-.bl-row .v{flex:0 0 96px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.bl-sg{border:1px solid rgba(128,128,128,.35);border-radius:8px;padding:.7rem .9rem;margin-bottom:.5rem}
-.bl-sg small{opacity:.78}
-.bl-label{font-weight:600;margin:1.1rem 0 .4rem}
+.bl-row .v{flex:0 0 96px;text-align:right;white-space:nowrap}
+.bl-sg{border-top:1px solid #C9CDD3;padding:.55rem 0}
+.bl-sg small{color:#4B5360}
+.bl-label{font-weight:600;font-size:.95rem;margin:.6rem 0 .3rem}
 </style>"""
+
+
+# Saat pindah tab, gulir kembali ke atas supaya sisa posisi tab sebelumnya tidak terbawa.
+SCROLL_JS = """<script>
+if (!window.__blScroll) {
+  window.__blScroll = true;
+  document.addEventListener("click", function (e) {
+    if (e.target.closest('[role="tab"], .st-key-btn_send button')) {
+      setTimeout(function () {
+        const main = document.querySelector('[data-testid="stMain"]');
+        if (main) main.scrollTo(0, 0);
+        window.scrollTo(0, 0);
+      }, 60);
+    }
+  }, true);
+}
+</script>"""
+
+
+def pick_example():
+    ex = st.session_state.contoh
+    if ex != NO_EXAMPLE:
+        st.session_state.txt = EX[ex]
+
+
+def send_to_check(text):
+    """Salin satu baris audit ke tab pertama, lalu langsung periksa."""
+    st.session_state.update(txt=text, checked=text, contoh=NO_EXAMPLE, niat=NO_TARGET, tabs=TABS[0])
 
 
 def label(t):
@@ -158,19 +192,21 @@ def render_one(R):
         st.html(f'<div class="bl-status bl-check"><b>Jangan langsung dipakai, cek sendiri.</b> Alasannya: {esc("; ".join(R["reasons"]))}.</div>')
     else:
         st.html('<div class="bl-status bl-ok"><b>Model cukup yakin.</b> Saat diuji, tebakan seyakin ini benar sekitar 9 dari 10 kali.</div>')
+    if R["verbs"]:
+        st.html('<div><span class="bl-label">Kata kerja yang ditemukan:</span> ' + "".join(
+            f'<span class="bl-chip">{esc(w)} → {l} {NAMA[l]}</span>' if l else
+            f'<span class="bl-chip bl-unknown">{esc(w)} → belum dikenal</span>' for w, l in R["verbs"]) + "</div>")
+    st.caption(f"Margin {R['margin'] * 100:.0f} poin: jarak antara dua level teratas. "
+               f"Di bawah {THR * 100:.0f} poin, model dianggap ragu.")
+    label("Kecondongan model per level")
     st.html(ladder_html(R["p"], pred, li, unsure))
-    st.caption("Angka di atas tiap kotak menunjukkan seberapa condong model ke level itu, bukan jaminan benar.")
+    st.caption("Angka di atas tiap kotak bukan jaminan benar.")
     if li:
         if li == pred:
             st.html(f'<div>Sesuai dengan level yang kamu tuju ({li} {NAMA[li]}).</div>')
         else:
             arah = "lebih rendah" if LV.index(pred) < LV.index(li) else "lebih tinggi"
             st.html(f'<div>Kamu menuju <b>{li} {NAMA[li]}</b> (kotak putus-putus), tetapi kalimat ini terbaca {arah}.</div>')
-    if R["verbs"]:
-        label("Kata kerja yang ditemukan")
-        st.html("".join(
-            f'<span class="bl-chip">{esc(w)} → {l} {NAMA[l]}</span>' if l else
-            f'<span class="bl-chip bl-unknown">{esc(w)} → belum dikenal</span>' for w, l in R["verbs"]))
     if R["sg"]:
         label("Contoh kalimat perbaikan")
         for d in R["sg"]:
@@ -309,10 +345,20 @@ def render_batch(S):
     st.dataframe(style_df(view.drop(columns=["No"])), hide_index=True,
                  column_order=["Capaian pembelajaran", "Level", "Status"],
                  column_config={"Capaian pembelajaran": st.column_config.TextColumn(width="large")})
+    st.caption(f"“Perlu dicek” berarti model ragu (margin di bawah {THR * 100:.0f} poin) atau kata kerjanya belum dikenal atau tidak ditemukan.")
+    with st.expander("Baca teks lengkap dan alasannya"):
+        st.html("".join(
+            f'<div class="bl-sg"><div class="bl-num">{r["No"]}. {esc(r["Capaian pembelajaran"])}</div>'
+            f'<small>{esc(r["Level"])} · {esc(r["Status"])}{" · " + esc(r["Alasan"]) if r["Alasan"] else ""}</small></div>'
+            for _, r in view.iterrows()))
     if k:
-        label("Yang perlu kamu cek, dan alasannya")
-        for _, r in df[flag].iterrows():
-            st.html(f'<div class="bl-sg"><div>{r["No"]}. {esc(r["Capaian pembelajaran"])}</div><small>{esc(r["Level"])} · {esc(r["Alasan"])}</small></div>')
+        label("Periksa ulang satu baris")
+        rows = df[flag].set_index("No")
+        no = st.selectbox("Baris yang perlu dicek", list(rows.index), key="pick",
+                          format_func=lambda i: f"Baris {i} · {rows.at[i, 'Level']}")
+        st.html(f'<div class="bl-sg">{esc(rows.at[no, "Capaian pembelajaran"])}<br><small>{esc(rows.at[no, "Alasan"])}</small></div>')
+        st.button("Periksa di tab pertama", key="btn_send", on_click=send_to_check,
+                  args=(rows.at[no, "Capaian pembelajaran"],))
     st.download_button("Unduh semua hasil (CSV)", data=S["csv"].to_csv(index=False).encode("utf-8-sig"),
                        file_name="bloomlens_hasil.csv", mime="text/csv", icon=":material/download:")
     notes = []
@@ -334,39 +380,48 @@ Mahasiswa mampu mengevaluasi kinerja query dan merancang indeks yang sesuai.
 Mahasiswa mampu mengembangkan aplikasi sederhana yang terhubung ke basis data.
 Mahasiswa mampu mengkaji peran basis data dalam sistem informasi organisasi."""
 
-EX = ["Mahasiswa mampu menjelaskan konsep graf lanjut meliputi planaritas dan pewarnaan graf.",
-      "Mahasiswa mampu secara kritis menganalisis penyebab kegagalan sistem dan mengevaluasi kinerja model.",
-      "Mahasiswa mampu merancang dan mengembangkan aplikasi mobile sederhana.",
-      "Students are able to evaluate the performance of classification models using RMSE."]
+EX = {
+    "Graf (Indonesia)": "Mahasiswa mampu menjelaskan konsep graf lanjut meliputi planaritas dan pewarnaan graf.",
+    "Dua kata kerja": "Mahasiswa mampu secara kritis menganalisis penyebab kegagalan sistem dan mengevaluasi kinerja model.",
+    "Aplikasi mobile": "Mahasiswa mampu merancang dan mengembangkan aplikasi mobile sederhana.",
+    "Bahasa Inggris": "Students are able to evaluate the performance of classification models using RMSE.",
+}
 
 # ===== UI =====
-NO_TARGET = "Tidak diisi"
 st.html(CSS)
-st.html('<div class="bl-head"><h1>BloomLens</h1><p>Cek seberapa dalam mahasiswa diminta berpikir pada sebuah capaian pembelajaran, '
-        'dari memahami (L2) sampai mencipta (L6). Bisa bahasa Indonesia, Inggris, atau campuran.</p></div>')
+st.html(SCROLL_JS, unsafe_allow_javascript=True)
+st.html('<div class="bl-head"><h1>BloomLens</h1><p>Seberapa dalam mahasiswa diminta berpikir? Dari memahami (L2) sampai mencipta (L6). '
+        'Indonesia, Inggris, atau campuran.</p></div>')
 
-tab1, tab2, tab3 = st.tabs(["Periksa kalimat", "Audit mata kuliah", "Model dan batasan"])
+with st.expander("Panduan uji cepat (1 menit)"):
+    st.markdown(
+        "1. **Periksa kalimat**: pilih contoh *Dua kata kerja*, lalu klik **Periksa**.\n"
+        "2. **Audit mata kuliah**: klik **Isi dengan contoh daftar CPMK**, lalu **Analisis semua**.\n"
+        "3. Di bawah tabel, pilih satu baris yang perlu dicek, lalu klik **Periksa di tab pertama**.\n"
+        "4. **Model dan batasan**: lihat hasil uji dan level yang paling sering terlewat.")
+
+tab1, tab2, tab3 = st.tabs(TABS, key="tabs", on_change="rerun")
 
 # ------------------------------------------------------------ tab 1
 with tab1:
-    if "txt" not in st.session_state:
-        st.session_state.txt = ""
+    st.session_state.setdefault("txt", "")
     box = st.container()
     c1, c2 = st.columns(2)
-    ex = c2.selectbox("Atau coba contoh", ["Tulis sendiri"] + EX, key="contoh")
-    if ex != "Tulis sendiri" and st.session_state.get("last_ex") != ex:
-        st.session_state.txt = ex
-    st.session_state.last_ex = ex
+    c2.selectbox("Atau coba contoh", [NO_EXAMPLE] + list(EX), key="contoh", on_change=pick_example,
+                 help="Kalimat lengkapnya akan muncul di kotak di atas.")
     niat = c1.selectbox("Level yang kamu tuju (boleh kosong)", [NO_TARGET] + [f"{l} ({NAMA[l]})" for l in LV], key="niat",
                         help="Kalau diisi, kamu akan mendapat contoh kalimat perbaikan bila tebakannya berbeda.")
-    text = box.text_area("Capaian pembelajaran", key="txt", height=90,
-                         placeholder="Mahasiswa mampu menganalisis ...", max_chars=MAX_CHARS)
+    text = " ".join(box.text_area("Capaian pembelajaran", key="txt", height=68,
+                                  placeholder="Mahasiswa mampu menganalisis ...", max_chars=MAX_CHARS).split())
     if st.button("Periksa", type="primary", key="btn1"):
-        text = " ".join(text.split())
         if len(text.split()) < 3:
             st.warning("Tulis minimal satu kalimat capaian pembelajaran (3 kata atau lebih).")
+            st.session_state.pop("checked", None)
         else:
-            render_one(analyze(text, niat))
+            st.session_state.checked = text
+    # Hasil disimpan, jadi tidak hilang saat rerun; hilang hanya bila kalimatnya diubah.
+    if text and st.session_state.get("checked") == text:
+        render_one(analyze(text, niat))
 
 # ------------------------------------------------------------ tab 2
 with tab2:
@@ -377,13 +432,14 @@ with tab2:
     st.button("Isi dengan contoh daftar CPMK", key="btn_sample", on_click=lambda: st.session_state.update(batch_txt=SAMPLE))
     btxt = st.text_area("Daftar capaian pembelajaran", key="batch_txt", height=200,
                         placeholder="Satu capaian pembelajaran per baris...")
-    up = st.file_uploader("…atau unggah file (.txt atau .csv, maksimal 1 MB)", type=["txt", "csv"], key="batch_file")
+    up = st.file_uploader(f"…atau unggah file (.txt atau .csv, maksimal {MAX_FILE_MB} MB)", type=["txt", "csv"], key="batch_file",
+                          max_upload_size=MAX_FILE_MB)
     strip = st.checkbox("Buang nomor / label awalan (mis. “1.” atau “CPMK-1:”)", value=True, key="batch_strip")
 
     lines, col_note = None, None
     if up is not None:
         if up.size > MAX_FILE:
-            st.error("File terlalu besar (maksimal 1 MB).")
+            st.error(f"File terlalu besar (maksimal {MAX_FILE_MB} MB).")
         else:
             raw = decode(up.getvalue())
             if up.name.lower().endswith(".csv"):
@@ -408,6 +464,7 @@ with tab2:
         else:
             with st.spinner("Menganalisis..."):
                 df, out, pred, flag = run_batch(texts)
+            st.session_state.pop("pick", None)
             st.session_state["batch_res"] = dict(df=df, csv=out, pred=pred, flag=flag, short=short, trunc=trunc, over=over)
     if st.session_state.get("batch_res"):
         render_batch(st.session_state["batch_res"])
@@ -421,7 +478,7 @@ with tab3:
              "dari kata kerja dan kata-kata di sekitarnya. Cakupannya L2–L6 dan hanya capaian pembelajaran, bukan soal ujian.")
     st.markdown("#### Seberapa bisa dipercaya?")
     st.write("Saat diuji pada kalimat yang tidak dipakai untuk belajar: tebakan yang **yakin** benar sekitar **9 dari 10** kali, "
-             "sedangkan yang **bimbang** hanya sekitar **6 dari 10** kali.")
+             "sedangkan yang **ragu** hanya sekitar **6 dari 10** kali.")
     st.markdown("#### Level mana yang paling sering terlewat?")
     st.write("Dari semua kalimat pada tiap level, inilah bagian yang berhasil dikenali model:")
     found = {"L2": 0.85, "L3": 0.85, "L4": 0.51, "L5": 0.81, "L6": 0.81}
@@ -454,7 +511,7 @@ with tab3:
             "macro-F1": ["0,75", "0,74", "0,68"],
             "F1 L4": ["0,65", "0,52", "0,11 (7 contoh)"],
         }).set_index("Bahasa"))
-        st.write(f"Ditandai bimbang bila selisih dua peluang teratas di bawah {THR:.2f}. Hasil juga ditandai perlu dicek bila ada "
+        st.write(f"Ditandai ragu bila margin (selisih dua peluang teratas) di bawah {THR * 100:.0f} poin persen. Hasil juga ditandai perlu dicek bila ada "
                  "kata kerja yang belum dikenal atau tidak ditemukan; aturan kata kerja ini belum dievaluasi terpisah.")
     with st.expander("Detail teknis"):
         ver_m = META.get("sklearn_version", "tidak tercatat")
