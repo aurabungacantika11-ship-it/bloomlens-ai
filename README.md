@@ -4,6 +4,8 @@ Memeriksa level taksonomi Bloom (L2–L6) pada capaian pembelajaran mata kuliah,
 
 **Aplikasi:** https://bloomlens-ai.streamlit.app
 
+**Tautan:** Kode: https://github.com/aurabungacantika11-ship-it/bloomlens-ai · Demo web (berjalan di browser): https://aurabungacantika11-ship-it.github.io/bloomlens-web/
+
 Untuk dosen dan penyusun kurikulum. Alat bantu, bukan pengganti penilaian ahli kurikulum.
 
 ## Masalah
